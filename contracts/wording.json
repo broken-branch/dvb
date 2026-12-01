@@ -131,6 +131,8 @@
   "end.preflight": "preflight failed",
   "end.parse_error": "invalid provider output",
   "end.time_limit": "time limit reached",
+  "end.login": "login expired or refused",
+  "end.login-fix": "the {vendor} login expired or was refused. Fix: dvb login {vendor}",
   "effect.start_unit": {
     "cli": "starting work",
     "app": "start unit"
@@ -228,6 +230,9 @@
   "question.no-changes-kept": "The task's workspace and runs stay kept.",
   "question.no-changes-question": "{title}: no changes: the run changed nothing",
   "question.orchestrator-failed-question": "The orchestrator stopped {attempts} times in a row. Try again? {goal}",
+  "question.orchestrator-login-question": "The orchestrator cannot run: the {vendor} login expired or was refused. Run dvb login {vendor}, then try again. {goal}",
+  "question.orchestrator-login-retry": "Signed in again: try again",
+  "question.orchestrator-login-retry-effect": "The orchestrator runs again with the new login.",
   "question.orchestrator-retry": "Try again",
   "question.orchestrator-retry-effect": "The orchestrator runs again.",
   "question.plan-again": "Plan it again",

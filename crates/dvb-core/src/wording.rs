@@ -53,7 +53,13 @@ pub fn end_words(reason: &crate::event::EndReason) -> &'static str {
         EndReason::Preflight(_) => "end.preflight",
         EndReason::ParseError => "end.parse_error",
         EndReason::TimeLimit => "end.time_limit",
+        EndReason::Login(_) => "end.login",
     })
+}
+
+/// A refused login and its fix, `dvb login <vendor>`.
+pub fn login_fix(vendor: crate::model::Vendor) -> String {
+    render("end.login-fix", &json!({"vendor": vendor.as_str()}))
 }
 
 /// How a run ended, with a crashed run's exit code and cause when it has one.

@@ -25,8 +25,9 @@ const RESULT_WAIT: Duration = Duration::from_secs(10);
 /// code (`dvb login` does).
 pub const PENDING: &str = "Still waiting for the login to finish.";
 
-/// `GET /logins`: which vendors' login files are present, and which vendors a
-/// new project's default hires need.
+/// `GET /logins`: which vendors are signed in (a login file present and not
+/// found expired), which vendors' logins expired, and which vendors a new
+/// project's default hires need.
 #[utoipa::path(
     get,
     path = "/logins",
@@ -36,6 +37,10 @@ pub const PENDING: &str = "Still waiting for the login to finish.";
 )]
 pub async fn get_logins(State(e): State<AppState>) -> Json<Logins> {
     let [(_, claude), (_, codex)] = logged_in(&e);
+    let expired = [Vendor::Claude, Vendor::Codex]
+        .into_iter()
+        .filter(|v| login_state(&e, *v) == LoginState::Expired)
+        .collect();
     let needed = e
         .default_hire_model()
         .map(|m| m.vendor)
@@ -48,26 +53,68 @@ pub async fn get_logins(State(e): State<AppState>) -> Json<Logins> {
     Json(Logins {
         claude,
         codex,
+        expired,
         needed,
     })
 }
 
-/// Whether each vendor's login file is there, in the folder the vendor's unit
-/// mounts as its home (`logins/<vendor>` beside `work`, as in the unit files).
-/// Only the file's presence is read, never its content.
+/// Whether each vendor is signed in: its login file is there and no run has
+/// found the login refused since.
 pub(super) fn logged_in(e: &AppState) -> [(&'static str, bool); 2] {
+    [Vendor::Claude, Vendor::Codex].map(|v| (v.as_str(), login_state(e, v) == LoginState::SignedIn))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoginState {
+    Missing,
+    SignedIn,
+    Expired,
+}
+
+/// A vendor's login file, in the folder the vendor's unit mounts as its home
+/// (`logins/<vendor>` beside `work`, as in the unit files), is only looked at,
+/// never read: it is the worker's. The login is expired when, of the vendor's
+/// ended runs that started after the file was last written (all of them when
+/// that time is unknown), the one that ended last ended on a refused or expired
+/// login; a new login rewrites it. A run that started on an older login says
+/// nothing about this one.
+fn login_state(e: &AppState, vendor: Vendor) -> LoginState {
+    let file = match vendor {
+        Vendor::Claude => ".credentials.json",
+        Vendor::Codex => "auth.json",
+        Vendor::Fake => return LoginState::Missing,
+    };
     let root = e.cfg.paths.work.parent().unwrap_or(FsPath::new("."));
+    let dir = root.join("logins").join(vendor.as_str());
     // The vendor folders and files are the worker's: a link at either level
     // would have the engine report on a path outside them.
-    let has = |vendor: &str, file: &str| {
-        let dir = root.join("logins").join(vendor);
-        std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir())
-            && std::fs::symlink_metadata(dir.join(file)).is_ok_and(|meta| meta.is_file())
+    let meta = std::fs::symlink_metadata(&dir)
+        .ok()
+        .filter(std::fs::Metadata::is_dir)
+        .and_then(|_| std::fs::symlink_metadata(dir.join(file)).ok())
+        .filter(std::fs::Metadata::is_file);
+    let Some(meta) = meta else {
+        return LoginState::Missing;
     };
-    [
-        ("claude", has("claude", ".credentials.json")),
-        ("codex", has("codex", "auth.json")),
-    ]
+    let written = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .map(dvb_core::Timestamp);
+    let proj = e.proj();
+    let refused = proj
+        .runs
+        .values()
+        .filter(|r| r.assignment.vendor == vendor && written.is_none_or(|w| r.started_at > w))
+        .filter_map(|r| Some((r.ended_at?, r.ended.as_ref()?)))
+        .max_by_key(|(at, _)| *at)
+        .is_some_and(|(_, why)| crate::dispatch::refused_login(why, vendor).is_some());
+    if refused {
+        LoginState::Expired
+    } else {
+        LoginState::SignedIn
+    }
 }
 
 #[utoipa::path(
@@ -389,6 +436,91 @@ mod tests {
         assert!(old.needed.is_empty());
     }
 
+    #[tokio::test]
+    async fn a_login_a_run_found_refused_is_expired_until_it_is_written_again() {
+        use dvb_core::event::{EndReason, PreflightCode};
+        use dvb_core::{Actor, Clock, EventKind, Timestamp};
+        let dir = tempfile::tempdir().unwrap();
+        let clock = std::sync::Arc::new(dvb_core::FakeClock::at(Timestamp(2_000_000_000_000)));
+        let e = Engine::open(
+            Config::dev(dir.path(), "unused-dvb".into()),
+            crate::EngineOptions {
+                clock: Some(clock.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let logins = e.cfg.paths.work.parent().unwrap().join("logins");
+        let file = logins.join("claude/.credentials.json");
+        std::fs::create_dir_all(logins.join("claude")).unwrap();
+        std::fs::write(&file, "{}").unwrap();
+        // Written well before the runs below.
+        let written = |at: i64| {
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(at.unsigned_abs()))
+                .unwrap();
+        };
+        written(1_000_000_000_000);
+        let ends = |run: &str, reason: EndReason| {
+            let a = dvb_core::RunAssignment {
+                review_stage: None,
+                goal_version: None,
+                run: RunId::new(run),
+                task: Some(dvb_core::TaskId::new("t")),
+                role: dvb_core::RoleId::new("backend"),
+                hire: dvb_core::HireId::new("h"),
+                model: "claude-sonnet-5-5".into(),
+                vendor: Vendor::Claude,
+                effort: dvb_core::Effort::Medium,
+                reason: "build".into(),
+                reviews: None,
+                base: None,
+                routine: false,
+            };
+            e.append_checked(
+                Some(&dvb_core::ProjectId::new("p")),
+                Actor::Engine,
+                |_, _| {
+                    Ok(vec![
+                        EventKind::RunStarted(a),
+                        EventKind::RunEnded {
+                            run: RunId::new(run),
+                            reason,
+                            detail: None,
+                            stderr: None,
+                        },
+                    ])
+                },
+            )
+            .unwrap();
+            clock.advance_millis(1_000);
+        };
+        let read = || async { get_logins(State(e.clone())).await.0 };
+        ends("r1", EndReason::Crashed);
+        let ok = read().await;
+        assert!(ok.claude && ok.expired.is_empty(), "{ok:?}");
+        for refused in [
+            EndReason::Login(Vendor::Claude),
+            EndReason::Preflight(PreflightCode::PfLoginMissing),
+        ] {
+            ends("r2", refused);
+            let expired = read().await;
+            assert!(!expired.claude, "{expired:?}");
+            assert_eq!(expired.expired, vec![Vendor::Claude]);
+            assert_eq!(logged_in(&e), [("claude", false), ("codex", false)]);
+            // A new login rewrites the file.
+            written(clock.now().millis());
+            let again = read().await;
+            assert!(again.claude && again.expired.is_empty(), "{again:?}");
+            written(1_000_000_000_000);
+            ends("r3", EndReason::Completed);
+            assert!(read().await.claude);
+        }
+    }
+
     #[test]
     fn a_linked_login_folder_or_file_is_no_login() {
         let dir = tempfile::tempdir().unwrap();
@@ -485,5 +617,153 @@ mod tests {
         .await;
         assert!(matches!(reply, Err(Fail::NotFound(_))), "{reply:?}");
         assert!(!beside.join("code").exists());
+    }
+
+    /// A run that started on the old login and ends refused after
+    /// `dvb login` rewrote the file does not mark the new login expired.
+    #[tokio::test]
+    async fn a_run_started_before_a_new_login_does_not_mark_it_expired() {
+        use dvb_core::event::EndReason;
+        use dvb_core::{Actor, Clock, EventKind, Timestamp};
+        let dir = tempfile::tempdir().unwrap();
+        let clock = std::sync::Arc::new(dvb_core::FakeClock::at(Timestamp(2_000_000_000_000)));
+        let e = Engine::open(
+            Config::dev(dir.path(), "unused-dvb".into()),
+            crate::EngineOptions {
+                clock: Some(clock.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let logins = e.cfg.paths.work.parent().unwrap().join("logins");
+        let file = logins.join("claude/.credentials.json");
+        std::fs::create_dir_all(logins.join("claude")).unwrap();
+        std::fs::write(&file, "{}").unwrap();
+        let written = |at: i64| {
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(at.unsigned_abs()))
+                .unwrap();
+        };
+        written(1_000_000_000_000);
+        let project = dvb_core::ProjectId::new("p");
+        let append = |kind: EventKind| {
+            e.append_checked(Some(&project), Actor::Engine, |_, _| Ok(vec![kind.clone()]))
+                .unwrap();
+        };
+        // r1 starts on the old (soon refused) login.
+        append(EventKind::RunStarted(dvb_core::RunAssignment {
+            review_stage: None,
+            goal_version: None,
+            run: RunId::new("r1"),
+            task: Some(dvb_core::TaskId::new("t")),
+            role: dvb_core::RoleId::new("backend"),
+            hire: dvb_core::HireId::new("h"),
+            model: "claude-sonnet-5-5".into(),
+            vendor: Vendor::Claude,
+            effort: dvb_core::Effort::Medium,
+            reason: "build".into(),
+            reviews: None,
+            base: None,
+            routine: false,
+        }));
+        // The owner signs in again while r1 is still running.
+        clock.advance_millis(500);
+        written(clock.now().millis());
+        assert!(get_logins(State(e.clone())).await.0.claude);
+        // r1, on the old token, ends refused after the new login was written.
+        clock.advance_millis(500);
+        append(EventKind::RunEnded {
+            run: RunId::new("r1"),
+            reason: EndReason::Login(Vendor::Claude),
+            detail: None,
+            stderr: None,
+        });
+        let after = get_logins(State(e.clone())).await.0;
+        // The fresh login stays signed in.
+        assert!(
+            after.claude && after.expired.is_empty(),
+            "fresh login reported as {after:?}"
+        );
+    }
+
+    /// After a re-login, a run on the new login ends refused, then a run that
+    /// started on the old one ends refused later: the newer refusal still counts.
+    #[tokio::test]
+    async fn an_older_run_ending_later_does_not_hide_a_new_logins_refusal() {
+        use dvb_core::event::EndReason;
+        use dvb_core::{Actor, Clock, EventKind, Timestamp};
+        let dir = tempfile::tempdir().unwrap();
+        let clock = std::sync::Arc::new(dvb_core::FakeClock::at(Timestamp(2_000_000_000_000)));
+        let e = Engine::open(
+            Config::dev(dir.path(), "unused-dvb".into()),
+            crate::EngineOptions {
+                clock: Some(clock.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let logins = e.cfg.paths.work.parent().unwrap().join("logins");
+        let file = logins.join("claude/.credentials.json");
+        std::fs::create_dir_all(logins.join("claude")).unwrap();
+        std::fs::write(&file, "{}").unwrap();
+        let written = |at: i64| {
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(at.unsigned_abs()))
+                .unwrap();
+        };
+        written(1_000_000_000_000);
+        let project = dvb_core::ProjectId::new("p");
+        let append = |kind: EventKind| {
+            e.append_checked(Some(&project), Actor::Engine, |_, _| Ok(vec![kind.clone()]))
+                .unwrap();
+            clock.advance_millis(500);
+        };
+        let starts = |run: &str| {
+            append(EventKind::RunStarted(dvb_core::RunAssignment {
+                review_stage: None,
+                goal_version: None,
+                run: RunId::new(run),
+                task: Some(dvb_core::TaskId::new("t")),
+                role: dvb_core::RoleId::new("backend"),
+                hire: dvb_core::HireId::new("h"),
+                model: "claude-sonnet-5-5".into(),
+                vendor: Vendor::Claude,
+                effort: dvb_core::Effort::Medium,
+                reason: "build".into(),
+                reviews: None,
+                base: None,
+                routine: false,
+            }));
+        };
+        let refused = |run: &str| {
+            append(EventKind::RunEnded {
+                run: RunId::new(run),
+                reason: EndReason::Login(Vendor::Claude),
+                detail: None,
+                stderr: None,
+            });
+        };
+        // Run A starts on the old login; the owner signs in again.
+        starts("a");
+        written(clock.now().millis());
+        clock.advance_millis(500);
+        // Run B starts on the new login and ends refused.
+        starts("b");
+        refused("b");
+        assert_eq!(
+            get_logins(State(e.clone())).await.0.expired,
+            vec![Vendor::Claude]
+        );
+        // Run A, on the old login, ends refused later.
+        refused("a");
+        let after = get_logins(State(e.clone())).await.0;
+        assert!(!after.claude, "{after:?}");
+        assert_eq!(after.expired, vec![Vendor::Claude]);
     }
 }

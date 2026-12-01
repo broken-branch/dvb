@@ -979,7 +979,9 @@ fn start_waiting_again(e: &AppState) {
 pub async fn run_ended(e: &AppState, run: &RunId, reason: EndReason) -> Result<(), Fail> {
     e.remember();
     reconcile::recover_collection(e, run, &reason).await?;
-    let driver = launch::driver_reason(&e.cfg.paths.work.join(run.as_str()));
+    let vendor = e.proj().runs.get(run).map(|r| r.assignment.vendor);
+    let driver =
+        vendor.and_then(|v| launch::driver_reason(&e.cfg.paths.work.join(run.as_str()), v));
     let completed = reason == EndReason::Completed;
     e.end_run(run, reason, driver)?;
     // The unit is gone and its work collected: the build output is not needed,
@@ -1001,12 +1003,20 @@ pub async fn run_ended(e: &AppState, run: &RunId, reason: EndReason) -> Result<(
         .runs
         .get(run)
         .filter(|r| r.assignment.is_orchestrator())
-        .map(|r| (r.project.clone(), r.ended.clone(), r.wake));
-    if let Some((project, ended, reason)) = orchestrator {
+        .map(|r| {
+            (
+                r.project.clone(),
+                r.ended.clone(),
+                r.wake,
+                r.assignment.vendor,
+            )
+        });
+    if let Some((project, ended, reason, vendor)) = orchestrator {
         if completed && ended != Some(EndReason::TimeLimit) {
             missed_wake(e, &project, false);
         } else if !matches!(ended, Some(EndReason::Stopped)) {
-            orchestrator_failed(e, &project, reason);
+            let login = ended.as_ref().and_then(|why| refused_login(why, vendor));
+            orchestrator_failed(e, &project, reason, login);
         }
     }
     let now = e.clock.now();
@@ -1052,6 +1062,28 @@ pub async fn run_ended(e: &AppState, run: &RunId, reason: EndReason) -> Result<(
         kick(e, &task);
     }
     Ok(())
+}
+
+/// The vendor whose login a run's end blames: a login the vendor refused, or
+/// one its preflight found missing or expired. Another run would end the same
+/// way until `dvb login <vendor>`.
+pub(crate) fn refused_login(
+    reason: &EndReason,
+    vendor: dvb_core::Vendor,
+) -> Option<dvb_core::Vendor> {
+    match reason {
+        EndReason::Login(vendor) => Some(*vendor),
+        EndReason::Preflight(dvb_core::event::PreflightCode::PfLoginMissing) => Some(vendor),
+        EndReason::Completed
+        | EndReason::Stopped
+        | EndReason::Crashed
+        | EndReason::Oom
+        | EndReason::Interrupted
+        | EndReason::Mismatch
+        | EndReason::Preflight(_)
+        | EndReason::ParseError
+        | EndReason::TimeLimit => None,
+    }
 }
 
 #[cfg(test)]

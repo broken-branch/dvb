@@ -573,18 +573,32 @@ pub fn wake(
     })
 }
 /// Retry failed orchestrator runs with backoff up to the attempt cap, then
-/// hold automatic wakes until the owner answers the failure question.
-pub(crate) fn orchestrator_failed(e: &AppState, project: &ProjectId, wake: Option<Wake>) {
+/// hold automatic wakes until the owner answers the failure question. A
+/// refused `login` is asked about at once: a retry would meet it again.
+pub(crate) fn orchestrator_failed(
+    e: &AppState,
+    project: &ProjectId,
+    wake: Option<Wake>,
+    login: Option<dvb_core::Vendor>,
+) {
     let (failed, _) = e
         .proj()
         .projects
         .get(project)
         .map_or((0, None), |p| p.orchestrator_failures);
-    if failed < dvb_core::caps::ATTEMPTS_PER_TASK {
-        retry_orchestrator(e, project, wake, failed);
-    } else if failed == dvb_core::caps::ATTEMPTS_PER_TASK
-        && let Err(err) = ask_orchestrator_failed(e, project, failed)
-    {
+    let asked = match login {
+        Some(_) if held(e, project) => Ok(()),
+        Some(_) => ask_orchestrator_failed(e, project, failed, login),
+        None if failed < dvb_core::caps::ATTEMPTS_PER_TASK => {
+            retry_orchestrator(e, project, wake, failed);
+            Ok(())
+        }
+        None if failed == dvb_core::caps::ATTEMPTS_PER_TASK => {
+            ask_orchestrator_failed(e, project, failed, None)
+        }
+        None => Ok(()),
+    };
+    if let Err(err) = asked {
         eprintln!("dvb engine: ask about the failed orchestrator: {err}");
     }
 }
@@ -642,9 +656,15 @@ pub(crate) fn held_in(proj: &Projections, project: &ProjectId) -> bool {
     })
 }
 
-/// The owner is asked what to do about an orchestrator that keeps failing;
+/// The owner is asked what to do about an orchestrator that keeps failing, or
+/// whose vendor refused its `login` (named with its fix);
 /// answering wakes it again, and until then nothing runs on its own.
-fn ask_orchestrator_failed(e: &AppState, project: &ProjectId, attempts: u8) -> Result<(), Fail> {
+fn ask_orchestrator_failed(
+    e: &AppState,
+    project: &ProjectId,
+    attempts: u8,
+    login: Option<dvb_core::Vendor>,
+) -> Result<(), Fail> {
     let format = e.proj().settings.question_format();
     let question = dvb_core::QuestionId::new(e.new_id());
     e.append_checked(Some(project), Actor::Engine, |proj, _now| {
@@ -652,20 +672,35 @@ fn ask_orchestrator_failed(e: &AppState, project: &ProjectId, attempts: u8) -> R
             return Ok(vec![]);
         };
         let option = dvb_core::event::QuestionOption::owner;
+        let (subject, retry, effect) = match login {
+            Some(vendor) => (
+                dvb_core::wording::render(
+                    "question.orchestrator-login-question",
+                    &serde_json::json!({"vendor": vendor.as_str(), "goal": g.text.to_string()}),
+                ),
+                "question.orchestrator-login-retry",
+                "question.orchestrator-login-retry-effect",
+            ),
+            None => (
+                dvb_core::wording::render(
+                    "question.orchestrator-failed-question",
+                    &serde_json::json!({"attempts": attempts.to_string(), "goal": g.text.to_string()}),
+                ),
+                "question.orchestrator-retry",
+                "question.orchestrator-retry-effect",
+            ),
+        };
         Ok(vec![EventKind::QuestionOpened {
             kind: Some(QuestionKind::OrchestratorFailed),
             main_ci: None,
             task: None,
             question: question.clone(),
-            subject: dvb_core::wording::render(
-                "question.orchestrator-failed-question",
-                &serde_json::json!({"attempts": attempts.to_string(), "goal": g.text.to_string()}),
-            ),
+            subject,
             format,
             options: vec![option(
                 1,
-                dvb_core::wording::text("question.orchestrator-retry"),
-                dvb_core::wording::text("question.orchestrator-retry-effect"),
+                dvb_core::wording::text(retry),
+                dvb_core::wording::text(effect),
             )],
             recommended: 1,
             lapses_on: dvb_core::event::LapsesOn::GoalVersion(g.version),

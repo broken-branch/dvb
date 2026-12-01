@@ -438,10 +438,10 @@ pub(crate) fn driver_stderr(dir: &std::path::Path) -> Option<String> {
 const STDERR_MAX: usize = 400;
 
 /// Why the run's driver stopped itself, if it left a `reason` file: a model
-/// mismatch or an unparseable CLI stream.
-pub(crate) fn driver_reason(dir: &std::path::Path) -> Option<EndReason> {
+/// mismatch, an unparseable CLI stream or `vendor`'s refused login.
+pub(crate) fn driver_reason(dir: &std::path::Path, vendor: dvb_core::Vendor) -> Option<EndReason> {
     dvb_core::RunOutcome::from_driver_reason(read_run_file(&dir.join("reason")).ok()?.trim())
-        .map(dvb_core::RunOutcome::end_reason)
+        .map(|outcome| outcome.end_reason(vendor))
 }
 
 /// Why the engine ends a run whose unit is still active, if it should now:
@@ -570,11 +570,20 @@ mod tests {
     #[test]
     fn the_drivers_reason_file_maps_to_an_end_reason() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(driver_reason(dir.path()), None);
+        let claude = dvb_core::Vendor::Claude;
+        assert_eq!(driver_reason(dir.path(), claude), None);
         std::fs::write(dir.path().join("reason"), "mismatch").unwrap();
-        assert_eq!(driver_reason(dir.path()), Some(EndReason::Mismatch));
+        assert_eq!(driver_reason(dir.path(), claude), Some(EndReason::Mismatch));
         std::fs::write(dir.path().join("reason"), "parse_error\n").unwrap();
-        assert_eq!(driver_reason(dir.path()), Some(EndReason::ParseError));
+        assert_eq!(
+            driver_reason(dir.path(), claude),
+            Some(EndReason::ParseError)
+        );
+        std::fs::write(dir.path().join("reason"), "login_refused").unwrap();
+        assert_eq!(
+            driver_reason(dir.path(), claude),
+            Some(EndReason::Login(claude))
+        );
     }
 
     #[test]
@@ -629,7 +638,7 @@ mod tests {
         )
         .unwrap();
         assert!(read_run_file(&fifo).is_err());
-        assert_eq!(driver_reason(&run), None);
+        assert_eq!(driver_reason(&run, dvb_core::Vendor::Claude), None);
     }
 
     #[test]

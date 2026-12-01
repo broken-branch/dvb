@@ -376,7 +376,7 @@ impl<R: BufRead, W: Write> CodexSession<R, W> {
         {
             Ok(r) => self.queue.extend(rate_limit_item(r.rate_limits)),
             Err(e @ ProviderError::Parse(_)) => return Err(e),
-            Err(ProviderError::Other(_)) => {}
+            Err(ProviderError::Other(_) | ProviderError::Login(_)) => {}
         }
         let t: ThreadStarted = self.rpc.request(
             "thread/start",
@@ -747,10 +747,17 @@ impl Mapper {
                         resets_at: None,
                     });
                 }
-                items.push(RunItem::Error(ProviderError::Other(format!(
-                    "codex: {}",
-                    clip(&error.message, 300)
-                ))));
+                let message = format!("codex: {}", clip(&error.message, 300));
+                // A login the CLI cannot refresh ends with its advice to sign in again.
+                items.push(RunItem::Error(
+                    if error.codex_error_info == Some(json!("unauthorized"))
+                        || error.message.contains("sign in again")
+                    {
+                        ProviderError::Login(message)
+                    } else {
+                        ProviderError::Other(message)
+                    },
+                ));
                 Ok(items)
             }
             Notification::Completed { params } => {
@@ -1028,6 +1035,31 @@ mod tests {
         )
         .unwrap();
         assert!(m.map(&v).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_unauthorized_or_unrefreshable_login_is_a_login_error() {
+        let mut m = Mapper::new("x");
+        let error =
+            |error: Value| json!({"method":"error","params":{"willRetry":false,"error":error}});
+        for (e, login) in [
+            (
+                json!({"message":"401 Unauthorized","codexErrorInfo":"unauthorized"}),
+                true,
+            ),
+            (
+                json!({"message":"Your access token could not be refreshed. Please log out and sign in again."}),
+                true,
+            ),
+            (json!({"message":"boom","codexErrorInfo":"other"}), false),
+        ] {
+            let items = m.map(&error(e)).unwrap();
+            assert_eq!(
+                matches!(items.last(), Some(RunItem::Error(ProviderError::Login(_)))),
+                login,
+                "{items:?}"
+            );
+        }
     }
 
     #[test]

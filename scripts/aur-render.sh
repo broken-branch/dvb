@@ -8,7 +8,7 @@
 # for its URL's last part (the tarball, SHA256SUMS, SHA256SUMS.minisig, LICENSE); the
 # sums of local sources are taken from the copied files. Other lines are ignored, so
 # the release's own SHA256SUMS can supply the tarball's. Nothing is downloaded.
-# public-release.sh, release.yml and ci.yml run it; scripts/test-aur-hooks.py tests it.
+# public-release.sh and release.yml run it; scripts/test-aur-hooks.py runs and tests it.
 # shellcheck disable=SC2016 # pkgbuild's code expands in the PKGBUILD's shell, not here
 set -euo pipefail
 prog=aur-render

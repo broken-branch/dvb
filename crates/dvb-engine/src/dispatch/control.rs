@@ -216,7 +216,10 @@ pub(crate) async fn stop_unit(
             Err(err) => return Err(Fail::internal(err)),
         }
     }
-    let driver = launch::driver_reason(&e.cfg.paths.work.join(r.assignment.run.as_str()));
+    let driver = launch::driver_reason(
+        &e.cfg.paths.work.join(r.assignment.run.as_str()),
+        r.assignment.vendor,
+    );
     e.end_run(&r.assignment.run, reason, driver)
 }
 

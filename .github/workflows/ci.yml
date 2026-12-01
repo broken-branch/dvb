@@ -96,18 +96,6 @@ jobs:
             echo "::notice::LEAK_DENYLIST is empty: the denylist part of the leak check is skipped"
             scripts/leak-check.sh "$public"
           fi
-  aur:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      # What release.yml does after signing, with fixture sums: a broken template fails here.
-      - name: Dry run, render the AUR package from fixture sums
-        run: |
-          out=$(mktemp -d -p "$RUNNER_TEMP")
-          trap 'rm -rf "$out"' EXIT
-          scripts/aur-render.sh 1.2.3 tests/support/aur-fixture.sums "$out/dvb-bin-1.2.3"
-          python3 scripts/test-aur-hooks.py
   identity:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest

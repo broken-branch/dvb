@@ -658,9 +658,9 @@ impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Failure::Mismatch(m)
-            | Failure::Provider(ProviderError::Parse(m) | ProviderError::Other(m)) => {
-                f.write_str(m)
-            }
+            | Failure::Provider(
+                ProviderError::Parse(m) | ProviderError::Other(m) | ProviderError::Login(m),
+            ) => f.write_str(m),
         }
     }
 }
@@ -677,6 +677,7 @@ fn outcome_for(f: &Failure) -> RunOutcome {
         Failure::Mismatch(_) => RunOutcome::Mismatch,
         Failure::Provider(ProviderError::Parse(_)) => RunOutcome::ParseError,
         Failure::Provider(ProviderError::Other(_)) => RunOutcome::SessionFailed,
+        Failure::Provider(ProviderError::Login(_)) => RunOutcome::LoginRefused,
     }
 }
 
@@ -1253,6 +1254,11 @@ mod tests {
         let parse = Failure::from(ProviderError::Parse("malformed message".into()));
         assert_eq!(outcome_for(&parse), RunOutcome::ParseError);
         assert_eq!(parse.to_string(), "malformed message");
+        let login = Failure::from(ProviderError::Login(
+            "claude: Failed to authenticate".into(),
+        ));
+        assert_eq!(outcome_for(&login), RunOutcome::LoginRefused);
+        assert_eq!(login.to_string(), "claude: Failed to authenticate");
     }
 
     #[test]

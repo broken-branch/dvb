@@ -21,6 +21,8 @@ pub struct Run {
     pub wake: Option<Wake>,
     pub started_at: Timestamp,
     pub ended: Option<EndReason>,
+    /// When it ended (`run.ended`'s time).
+    pub ended_at: Option<Timestamp>,
     /// The crashed run's exit code and cause (`run.ended`'s `detail`).
     pub ended_detail: Option<String>,
     /// The crashed run's last stderr lines (`run.ended`'s `stderr`).
@@ -251,6 +253,7 @@ impl Projections {
                             wake,
                             started_at: e.at,
                             ended: None,
+                            ended_at: None,
                             ended_detail: None,
                             ended_stderr: None,
                             goal_version,
@@ -361,6 +364,7 @@ impl Projections {
                 }
                 if let Some(r) = self.runs.get_mut(run) {
                     r.ended = Some(reason.clone());
+                    r.ended_at = Some(e.at);
                     r.ended_detail.clone_from(detail);
                     r.ended_stderr.clone_from(stderr);
                 }

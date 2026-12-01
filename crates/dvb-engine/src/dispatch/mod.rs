@@ -35,6 +35,7 @@ mod runs;
 pub(crate) use runs::Launch;
 pub(crate) use runs::decide_launch;
 pub(crate) use runs::launch_events;
+pub(crate) use runs::refused_login;
 pub use runs::run_ended;
 #[cfg(any(test, feature = "test-support"))]
 pub use runs::start_task;

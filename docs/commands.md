@@ -43,7 +43,11 @@ installed the repositories it reaches (unmet access names `dvb github connect`
 and the GitHub access page), the identity dvb publishes commits as, and the
 Claude and Codex logins
 (`dvb login claude`, `dvb login codex`). A missing login is unmet only when the
-default hires need its vendor, as on the app's sign-in step. It exits 0 when
+default hires need its vendor, as on the app's sign-in step. A login is
+expired, and always unmet, when the vendor's latest run ended because the
+vendor refused it (or its preflight found it expired) after it was last
+written: `Claude login: expired or refused; runs on Claude fail until you sign
+in again. Fix: dvb login claude`. It exits 0 when
 everything is met, and 1 when anything is not or the engine cannot be read.
 
 ```text

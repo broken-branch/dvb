@@ -1252,7 +1252,8 @@ impl Engine {
         } else {
             reason
         };
-        let crashed = reason == EndReason::Crashed;
+        // A refused login keeps the vendor's own words beside its fix.
+        let crashed = matches!(reason, EndReason::Crashed | EndReason::Login(_));
         let detail = cause.filter(|_| crashed);
         let stderr = stderr.filter(|_| crashed);
         let ended = EventKind::RunEnded {

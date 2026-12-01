@@ -344,6 +344,9 @@ pub enum EndReason {
     ParseError,
     /// The engine stopped the run at its kind's time limit (`caps::time_limit`).
     TimeLimit,
+    /// The vendor refused the run's login (expired or revoked): `dvb login
+    /// <vendor>` fixes it, so the run is not retried.
+    Login(Vendor),
 }
 
 /// CI evidence on a head, per expected name and overall. Only

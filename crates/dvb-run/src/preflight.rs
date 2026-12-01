@@ -120,15 +120,19 @@ pub struct Ambient {
     pub home: String,
     /// Names of the environment variables that are set.
     pub vars: Vec<String>,
+    /// The time the login's expiry is judged at.
+    pub now: dvb_core::Timestamp,
 }
 
 impl Ambient {
     pub fn real() -> Self {
+        use dvb_core::Clock;
         Self {
             home: std::env::var("HOME").unwrap_or_default(),
             vars: std::env::vars_os()
                 .filter_map(|(k, _)| k.into_string().ok())
                 .collect(),
+            now: dvb_core::SystemClock.now(),
         }
     }
 }
@@ -234,14 +238,28 @@ fn cli_probe(env: &RunEnv, bin: Option<&Path>, version: Option<&str>) -> Probe {
     }
 }
 
-fn login_probe(env: &RunEnv) -> Probe {
+fn login_probe(env: &RunEnv, now: dvb_core::Timestamp) -> Probe {
     let file = match env.vendor {
         Vendor::Claude => env.home().join(".claude/.credentials.json"),
+        // Codex's file holds no expiry: only a run finds its login refused.
         Vendor::Codex => env.home().join(".codex/auth.json"),
         Vendor::Fake => return Ok("fake provider".into()),
     };
     match std::fs::metadata(&file) {
-        Ok(m) if m.is_file() && m.len() > 0 => Ok(format!("{} exists", file.display())),
+        Ok(m) if m.is_file() && m.len() > 0 => {
+            // Unreadable here is unreadable to the CLI too, which then says why.
+            let expired = env.vendor == Vendor::Claude
+                && std::fs::read_to_string(&file)
+                    .is_ok_and(|text| claude::login_expired(&text, now));
+            if expired {
+                Err(format!(
+                    "the claude login in {} has expired and its refresh token can no longer renew it",
+                    file.display()
+                ))
+            } else {
+                Ok(format!("{} exists", file.display()))
+            }
+        }
         Ok(_) | Err(_) => Err(format!(
             "no {} login ({} is missing)",
             env.vendor.as_str(),
@@ -352,7 +370,7 @@ pub async fn run_in(env: &RunEnv, amb: &Ambient) -> PreflightBody {
         cli_version.clone_from(&version);
         let cli = cli_probe(env, bin.as_deref(), version.as_deref());
         let cli_ok = cli.is_ok();
-        let login = login_probe(env);
+        let login = login_probe(env, amb.now);
         let login_ok = login.is_ok();
         checks.push(check(PreflightCode::PfCliMissing, cli));
         checks.push(check(PreflightCode::PfLoginMissing, login));
@@ -394,6 +412,9 @@ pub async fn run_in(env: &RunEnv, amb: &Ambient) -> PreflightBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The time every check here is judged at.
+    const NOW: dvb_core::Timestamp = dvb_core::Timestamp(1_800_000_000_000);
 
     const ALL: [PreflightCode; 10] = [
         PreflightCode::PfUid,
@@ -475,6 +496,7 @@ mod tests {
             &Ambient {
                 home: env.home().to_string_lossy().into_owned(),
                 vars: Vec::new(),
+                now: NOW,
             },
         )
         .await
@@ -599,6 +621,7 @@ mod tests {
             &Ambient {
                 home: "/home/someone".into(),
                 vars: Vec::new(),
+                now: NOW,
             },
         )
         .await;
@@ -623,6 +646,7 @@ mod tests {
                         .chain(["PATH"])
                         .map(str::to_owned)
                         .collect(),
+                    now: NOW,
                 },
             )
             .await;
@@ -657,6 +681,7 @@ mod tests {
                         "OPENAI_API_KEY".into(),
                         "PATH".into(),
                     ],
+                    now: NOW,
                 },
             )
             .await;
@@ -704,6 +729,46 @@ mod tests {
             .find(|c| !c.ok && c.code == PreflightCode::PfLoginMissing)
             .unwrap();
         assert!(c.detail.contains("dvb login <vendor>"));
+    }
+
+    #[tokio::test]
+    async fn claude_pf_login_missing_once_the_refresh_token_ran_out() {
+        let f = fixture(Vendor::Claude, "claude-sonnet-5-5").await;
+        login(&f);
+        let file = f.env.home().join(".claude/.credentials.json");
+        let (past, future) = (NOW.millis() - 1, NOW.millis() + 1);
+        let credentials = |access: i64, refresh: i64| {
+            serde_json::json!({"claudeAiOauth": {
+                "accessToken": "a", "refreshToken": "r",
+                "expiresAt": access, "refreshTokenExpiresAt": refresh,
+            }})
+            .to_string()
+        };
+        // The CLI renews an expired access token while its refresh token lasts.
+        for (access, refresh, expired) in [
+            (future, future, false),
+            (past, future, false),
+            (future, past, false),
+            (past, past, true),
+        ] {
+            std::fs::write(&file, credentials(access, refresh)).unwrap();
+            let body = run(&f.env).await;
+            let want = if expired {
+                vec![PreflightCode::PfLoginMissing]
+            } else {
+                vec![]
+            };
+            assert_eq!(failing(&body), want, "{access} {refresh}");
+            if expired {
+                let c = body.checks.iter().find(|c| !c.ok).unwrap();
+                assert!(c.detail.contains("has expired"), "{}", c.detail);
+                assert!(
+                    c.detail.contains("Fix: `dvb login <vendor>`"),
+                    "{}",
+                    c.detail
+                );
+            }
+        }
     }
 
     #[tokio::test]

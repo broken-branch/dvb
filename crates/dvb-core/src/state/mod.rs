@@ -1019,6 +1019,11 @@ fn builder_ended(
         EndReason::Mismatch | EndReason::Preflight(_) | EndReason::ParseError => {
             failed(ctx, state, &format!("the run ended: {}", end_words(reason)))
         }
+        EndReason::Login(vendor) => failed(
+            ctx,
+            state,
+            &format!("the run ended: {}", crate::wording::login_fix(*vendor)),
+        ),
     }
 }
 
@@ -1042,6 +1047,11 @@ fn reviewer_ended(
             ctx,
             state,
             &format!("the review ended: {}", end_words(reason)),
+        ),
+        EndReason::Login(vendor) => failed(
+            ctx,
+            state,
+            &format!("the review ended: {}", crate::wording::login_fix(*vendor)),
         ),
     }
 }

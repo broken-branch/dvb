@@ -1037,7 +1037,7 @@ impl Sim {
                 let _ = self.command(&Command::Restarted, vec![]);
             }
             Step::UnitDies(pick) => {
-                let reason = match pick % 8 {
+                let reason = match pick % 9 {
                     0 => EndReason::Crashed,
                     1 => EndReason::Oom,
                     2 => EndReason::Interrupted,
@@ -1045,6 +1045,7 @@ impl Sim {
                     4 => EndReason::Mismatch,
                     5 => EndReason::ParseError,
                     6 => EndReason::TimeLimit,
+                    7 => EndReason::Login(crate::model::Vendor::Claude),
                     _ => EndReason::Preflight(crate::event::PreflightCode::PfLoginMissing),
                 };
                 self.unit_ended(reason);

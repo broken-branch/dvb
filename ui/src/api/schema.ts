@@ -317,8 +317,9 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * `GET /logins`: which vendors' login files are present, and which vendors a
-     *     new project's default hires need.
+     * `GET /logins`: which vendors are signed in (a login file present and not
+     *     found expired), which vendors' logins expired, and which vendors a new
+     *     project's default hires need.
      */
     get: operations['get_logins'];
     put?: never;
@@ -1238,7 +1239,14 @@ export interface components {
           preflight: components['schemas']['PreflightCode'];
         }
       | 'parse_error'
-      | 'time_limit';
+      | 'time_limit'
+      | {
+          /**
+           * @description The vendor refused the run's login (expired or revoked): `dvb login
+           *     <vendor>` fixes it, so the run is not retried.
+           */
+          login: components['schemas']['Vendor'];
+        };
     /**
      * @description One row of the `events` table. On the wire `kind` and `payload` sit at the top
      *     level, as in the table.
@@ -2349,10 +2357,19 @@ export interface components {
      * @enum {string}
      */
     LoginStatus: 'pending' | 'logged_in' | 'failed';
-    /** @description `GET /logins`: which vendors' login files are present. */
+    /**
+     * @description `GET /logins`: which vendors are signed in: a login file present and not
+     *     found expired.
+     */
     Logins: {
       claude: boolean;
       codex: boolean;
+      /**
+       * @description The vendors whose login file is present but whose latest run ended on
+       *     an expired or refused login since it was written: not signed in, fixed
+       *     by `dvb login <vendor>`.
+       */
+      expired?: components['schemas']['Vendor'][];
       /**
        * @description The vendors a new project's default hires will use, so their sign-in is
        *     needed; empty when no model is selected. Fake needs no sign-in.

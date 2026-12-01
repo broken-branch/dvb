@@ -78,7 +78,12 @@ fn items(
         (Vendor::Claude, logins.claude),
         (Vendor::Codex, logins.codex),
     ] {
-        items.push(login(vendor, signed_in, logins.needed.contains(&vendor)));
+        items.push(login(
+            vendor,
+            signed_in,
+            logins.expired.contains(&vendor),
+            logins.needed.contains(&vendor),
+        ));
     }
     items
 }
@@ -195,13 +200,23 @@ pub(crate) fn repository_access(
     }
 }
 
-fn login(vendor: Vendor, signed_in: bool, needed: bool) -> (bool, String) {
+/// An expired login is unmet even when the default hires do not need it: a
+/// run used it and the vendor refused it.
+fn login(vendor: Vendor, signed_in: bool, expired: bool, needed: bool) -> (bool, String) {
     let name = match vendor {
         Vendor::Claude => "Claude",
         Vendor::Codex => "Codex",
         Vendor::Fake => "Fake",
     };
     let fix = format!("dvb login {}", vendor.as_str());
+    if expired {
+        return (
+            false,
+            format!(
+                "{name} login: expired or refused; runs on {name} fail until you sign in again. Fix: {fix}"
+            ),
+        );
+    }
     match (signed_in, needed) {
         (true, _) => (true, format!("{name} login: signed in")),
         (false, false) => (
@@ -370,6 +385,7 @@ pub(crate) mod tests {
         let logins = Logins {
             claude: false,
             codex: true,
+            expired: Vec::new(),
             needed: vec![Vendor::Claude],
         };
         let identity = PublishingIdentity {
@@ -415,6 +431,21 @@ pub(crate) mod tests {
         ));
         assert!(
             text.contains("missing  GitHub repository access: cannot be read (HTTP 500: down). Fix: dvb github connect; give the App access at https://github.com/settings/installations/2\n"),
+            "{text}"
+        );
+        // An expired login is missing, needed or not.
+        let expired = Logins {
+            claude: false,
+            codex: false,
+            expired: vec![Vendor::Claude, Vendor::Codex],
+            needed: vec![Vendor::Claude],
+        };
+        let text = lines(&items(&owner, &connected, None, &expired, &identity));
+        assert!(
+            text.contains(
+                "missing  Claude login: expired or refused; runs on Claude fail until you sign in again. Fix: dvb login claude\n\
+                 missing  Codex login: expired or refused; runs on Codex fail until you sign in again. Fix: dvb login codex\n"
+            ),
             "{text}"
         );
     }

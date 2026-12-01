@@ -444,14 +444,17 @@ async fn logins_follow_the_vendor_login_files() {
         (s, l),
         (
             StatusCode::OK,
-            json!({"claude": false, "codex": false, "needed": []})
+            json!({"claude": false, "codex": false, "expired": [], "needed": []})
         )
     );
     let claude = dir.path().join("logins/claude");
     std::fs::create_dir_all(&claude).unwrap();
     std::fs::write(claude.join(".credentials.json"), "{}").unwrap();
     let (_, l) = call(&e, Method::GET, "/logins", None).await;
-    assert_eq!(l, json!({"claude": true, "codex": false, "needed": []}));
+    assert_eq!(
+        l,
+        json!({"claude": true, "codex": false, "expired": [], "needed": []})
+    );
     let (_, p) = call(
         &e,
         Method::POST,

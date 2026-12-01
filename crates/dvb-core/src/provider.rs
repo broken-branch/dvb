@@ -40,13 +40,15 @@ pub enum ProviderError {
     Parse(String),
     /// Transport, process or ordinary vendor failure.
     Other(String),
+    /// The vendor refused the CLI's login (expired or revoked).
+    Login(String),
 }
 
 impl std::fmt::Display for ProviderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Parse(message) => write!(f, "parse error: {message}"),
-            Self::Other(message) => f.write_str(message),
+            Self::Other(message) | Self::Login(message) => f.write_str(message),
         }
     }
 }

@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "0.1.90"
+    "version": "0.1.92"
   },
   "paths": {
     "/events": {
@@ -1228,7 +1228,7 @@
         "tags": [
           "logins"
         ],
-        "summary": "`GET /logins`: which vendors' login files are present, and which vendors a\nnew project's default hires need.",
+        "summary": "`GET /logins`: which vendors are signed in (a login file present and not\nfound expired), which vendors' logins expired, and which vendors a new\nproject's default hires need.",
         "operationId": "get_logins",
         "responses": {
           "200": {
@@ -4901,6 +4901,19 @@
             "enum": [
               "time_limit"
             ]
+          },
+          {
+            "type": "object",
+            "description": "The vendor refused the run's login (expired or revoked): `dvb login\n<vendor>` fixes it, so the run is not retried.",
+            "required": [
+              "login"
+            ],
+            "properties": {
+              "login": {
+                "$ref": "#/components/schemas/Vendor",
+                "description": "The vendor refused the run's login (expired or revoked): `dvb login\n<vendor>` fixes it, so the run is not retried."
+              }
+            }
           }
         ],
         "description": "Why a run ended."
@@ -8596,7 +8609,7 @@
       },
       "Logins": {
         "type": "object",
-        "description": "`GET /logins`: which vendors' login files are present.",
+        "description": "`GET /logins`: which vendors are signed in: a login file present and not\nfound expired.",
         "required": [
           "claude",
           "codex"
@@ -8607,6 +8620,13 @@
           },
           "codex": {
             "type": "boolean"
+          },
+          "expired": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Vendor"
+            },
+            "description": "The vendors whose login file is present but whose latest run ended on\nan expired or refused login since it was written: not signed in, fixed\nby `dvb login <vendor>`."
           },
           "needed": {
             "type": "array",

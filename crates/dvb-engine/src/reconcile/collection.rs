@@ -21,7 +21,7 @@ pub(crate) async fn recover_collection(
     if r.builds().is_none()
         || r.ended.is_some()
         || r.preflight_failed.is_some()
-        || driver_reason(&dir).is_some()
+        || driver_reason(&dir, r.assignment.vendor).is_some()
     {
         return Ok(());
     }

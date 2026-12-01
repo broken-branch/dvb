@@ -33,6 +33,19 @@ pub fn settings_json() -> Value {
     })
 }
 
+/// Whether the login in `.credentials.json` has run out at `now`, as the CLI
+/// judges it: its short-lived access token has expired and its refresh token
+/// cannot renew it (`refreshTokenExpiresAt` passed). A file without both times
+/// is not known to have run out.
+pub fn login_expired(credentials: &str, now: Timestamp) -> bool {
+    let Ok(file) = serde_json::from_str::<Value>(credentials) else {
+        return false;
+    };
+    let oauth = &file["claudeAiOauth"];
+    let past = |key: &str| oauth[key].as_i64().is_some_and(|at| at <= now.millis());
+    past("expiresAt") && past("refreshTokenExpiresAt")
+}
+
 #[derive(Debug, Clone)]
 pub struct Claude {
     /// The `claude` executable.
@@ -159,6 +172,8 @@ pub struct Parser {
     /// Everything reported so far.
     reported: Tokens,
     result: Option<ResultSummary>,
+    /// An assistant message said the vendor refused the login.
+    login_refused: bool,
 }
 
 #[derive(Debug)]
@@ -175,6 +190,8 @@ enum Event {
         message: Message,
         #[serde(default)]
         parent_tool_use_id: Option<Value>,
+        #[serde(default, deserialize_with = "crate::stream::optional")]
+        error: Option<String>,
     },
     #[serde(rename = "rate_limit_event")]
     RateLimit { rate_limit_info: RateLimit },
@@ -270,6 +287,7 @@ impl Parser {
             by_message: BTreeMap::new(),
             reported: Tokens::default(),
             result: None,
+            login_refused: false,
         }
     }
 
@@ -286,7 +304,9 @@ impl Parser {
             Event::Assistant {
                 message,
                 parent_tool_use_id,
+                error,
             } => {
+                self.login_refused |= error.as_deref() == Some("authentication_failed");
                 self.assistant(message, parent_tool_use_id.is_none(), items)?;
             }
             Event::RateLimit { rate_limit_info } => Self::rate_limit(&rate_limit_info, items),
@@ -372,10 +392,18 @@ impl Parser {
     /// The stream ended: how the run ended.
     pub fn finish(&mut self, exit: Option<i32>) -> Vec<RunItem> {
         vec![match &self.result {
-            Some(r) if r.is_error => RunItem::Error(ProviderError::Other(format!(
-                "claude: {}",
-                dvb_core::text::clip(&r.text, 300)
-            ))),
+            Some(r) if r.is_error => {
+                let message = format!("claude: {}", dvb_core::text::clip(&r.text, 300));
+                // A refused login is a typed `authentication_failed`
+                // message; the result's own words are the fallback.
+                RunItem::Error(
+                    if self.login_refused || r.text.starts_with("Failed to authenticate") {
+                        ProviderError::Login(message)
+                    } else {
+                        ProviderError::Other(message)
+                    },
+                )
+            }
             // A signal leaves no code, which is not a success.
             Some(_) => RunItem::Ended(ExitStatus { code: exit }),
             None => RunItem::Error(ProviderError::Parse(match exit {
@@ -517,6 +545,33 @@ mod tests {
         assert!(
             matches!(items.last(), Some(RunItem::Error(ProviderError::Other(m))) if m.contains("usage limit"))
         );
+    }
+
+    #[test]
+    fn an_expired_or_refused_login_is_a_login_error() {
+        const EXPIRED: &str = "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again";
+        let result = |text: &str| {
+            serde_json::json!({"type":"result","subtype":"success","is_error":true,"result":text})
+                .to_string()
+        };
+        let refused = serde_json::json!({"type":"assistant","error":"authentication_failed","message":{
+            "id":"m","model":"<synthetic>","content":[{"type":"text","text":"Invalid credentials"}]}})
+        .to_string();
+        for (stream, login) in [
+            (result(EXPIRED), true),
+            (
+                format!("{refused}\n{}", result("Invalid credentials")),
+                true,
+            ),
+            (result("Claude AI usage limit reached|1791046706"), false),
+        ] {
+            let items = play(&stream, "m");
+            assert_eq!(
+                matches!(items.last(), Some(RunItem::Error(ProviderError::Login(_)))),
+                login,
+                "{items:?}"
+            );
+        }
     }
 
     #[test]

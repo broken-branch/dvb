@@ -963,11 +963,17 @@ pub struct ReportPreview {
     pub url: String,
 }
 
-/// `GET /logins`: which vendors' login files are present.
+/// `GET /logins`: which vendors are signed in: a login file present and not
+/// found expired.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Logins {
     pub claude: bool,
     pub codex: bool,
+    /// The vendors whose login file is present but whose latest run ended on
+    /// an expired or refused login since it was written: not signed in, fixed
+    /// by `dvb login <vendor>`.
+    #[serde(default)]
+    pub expired: Vec<Vendor>,
     /// The vendors a new project's default hires will use, so their sign-in is
     /// needed; empty when no model is selected. Fake needs no sign-in.
     #[serde(default)]

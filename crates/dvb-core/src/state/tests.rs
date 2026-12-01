@@ -269,6 +269,33 @@ fn a_run_that_ends_badly_fails_the_task() {
 }
 
 #[test]
+fn a_refused_login_fails_the_task_at_once_naming_the_fix() {
+    use crate::model::Vendor;
+    // A retry would meet the same refused login; the first attempt fails.
+    for (state, cmd) in [
+        (TaskState::Running, ended(EndReason::Login(Vendor::Claude))),
+        (
+            TaskState::InReview,
+            Command::UnitEnded {
+                reason: EndReason::Login(Vendor::Claude),
+                detail: None,
+                stderr: None,
+            },
+        ),
+    ] {
+        let (s, ev) = step(state, cmd, &ctx());
+        let TaskState::Failed { reason } = s else {
+            panic!("{s:?}");
+        };
+        assert!(
+            reason.contains("claude login expired or was refused. Fix: dvb login claude"),
+            "{reason}"
+        );
+        assert_eq!(ev.last().map(EventKind::kind), Some("task.failed"));
+    }
+}
+
+#[test]
 fn only_task_state_moves_the_state() {
     let s = apply(
         TaskState::Planned,

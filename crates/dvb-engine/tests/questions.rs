@@ -918,6 +918,59 @@ async fn an_orchestrator_that_keeps_crashing_is_retried_then_the_owner_is_asked(
 }
 
 #[tokio::test]
+async fn an_orchestrator_whose_login_was_refused_asks_at_once_naming_the_fix() {
+    let (_dir, e, launcher, p) = fixture().await;
+    wake::wake(e.clone(), p.clone(), wake::Wake::Goal, 0, 0)
+        .await
+        .unwrap();
+    wait_for(&launcher.ready).await;
+    let unit = launcher.units.lock().unwrap()[0].clone();
+    let vendor = e.proj().runs[&unit.run].assignment.vendor;
+    // What the worker leaves when the vendor refuses its expired login.
+    let dir = e.cfg.paths.work.join(unit.run.as_str());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("reason"), "login_refused").unwrap();
+    std::fs::write(
+        dir.join("cause"),
+        "exit 7: exec: claude: Failed to authenticate: this login reached its time limit and cannot be renewed.",
+    )
+    .unwrap();
+    dispatch::run_ended(&e, &unit.run, EndReason::Crashed)
+        .await
+        .unwrap();
+    let run = e.proj().runs[&unit.run].clone();
+    assert_eq!(run.ended, Some(EndReason::Login(vendor)));
+    assert!(
+        run.ended_detail
+            .as_deref()
+            .is_some_and(|d| d.contains("Failed to authenticate")),
+        "{:?}",
+        run.ended_detail
+    );
+    // Asked after the first end, not after three blind retries.
+    let (_, body) = request(&e, "/questions?open=true", None).await;
+    let views: Vec<QuestionView> = serde_json::from_value(body).unwrap();
+    assert_eq!(views.len(), 1);
+    let fix = format!("dvb login {}", vendor.as_str());
+    assert!(views[0].subject.contains(&fix), "{}", views[0].subject);
+    assert!(!views[0].subject.contains("times in a row"));
+    assert_eq!(views[0].options.len(), 1);
+    assert_eq!(views[0].options[0].text, "Signed in again: try again");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(launcher.units.lock().unwrap().len(), 1);
+    // Once signed in, answering runs it again.
+    let (status, _) = request(
+        &e,
+        &format!("/questions/{}/answer", views[0].id),
+        Some(json!({"choice": 1})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    wait_for(&launcher.ready).await;
+    assert_eq!(launcher.units.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn a_wake_dropped_while_an_orchestrator_ran_is_given_when_that_run_crashes() {
     let (_dir, e, launcher, p) = fixture().await;
     wake::wake(e.clone(), p.clone(), wake::Wake::Goal, 0, 0)
