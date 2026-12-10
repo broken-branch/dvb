@@ -348,7 +348,7 @@ fn project_summary(e: &AppState, p: &Project, run: &Run) -> String {
                     ("task", t.view.id.to_string()),
                     ("title", t.view.title.replace(['\r', '\n'], " ")),
                     ("role", role.to_string()),
-                    ("hire", hire.to_string()),
+                    ("hire", hire),
                     ("state", format!("{:?}", t.view.state)),
                 ],
             ));
@@ -945,7 +945,7 @@ pub async fn context(
                                         "check-result",
                                         &[
                                             ("name", name.to_string()),
-                                            ("conclusion", conclusion.to_string()),
+                                            ("conclusion", conclusion),
                                             ("url", url.to_string()),
                                         ],
                                     ));

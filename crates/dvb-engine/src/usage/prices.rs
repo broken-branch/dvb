@@ -36,7 +36,7 @@ const TABLE: &[Model] = &[
         id: "claude-opus-5-5",
         vendor: Vendor::Claude,
         efforts: STANDARD,
-        price: p(5.0, 0.5, 25.0),
+        price: p(4.0, 0.2, 20.0),
     },
     Model {
         id: "claude-fable-5-1",
@@ -45,10 +45,16 @@ const TABLE: &[Model] = &[
         price: p(10.0, 0.25, 50.0),
     },
     Model {
+        id: "claude-fable-5-2",
+        vendor: Vendor::Claude,
+        efforts: STANDARD,
+        price: p(8.0, 0.2, 40.0),
+    },
+    Model {
         id: "claude-sonnet-5-5",
         vendor: Vendor::Claude,
         efforts: STANDARD,
-        price: p(3.0, 0.3, 15.0),
+        price: p(2.0, 0.1, 10.0),
     },
     Model {
         id: "claude-haiku-4-5",
@@ -172,8 +178,25 @@ mod tests {
     }
 
     #[test]
+    fn fable_5_2_lookup_and_cost_include_cache_reads() {
+        assert_eq!(
+            price_of(Vendor::Claude, "claude-fable-5-2"),
+            Some(p(8.0, 0.2, 40.0))
+        );
+        // 2M uncached at $8 + 4M cached at $0.20 + 100k out at $40.
+        let cost = estimate(
+            Vendor::Claude,
+            "claude-fable-5-2",
+            2_000_000,
+            4_000_000,
+            100_000,
+        );
+        assert!((cost - 20.8).abs() < 1e-9, "{cost}");
+    }
+
+    #[test]
     fn cost_is_tokens_times_price() {
-        // 1M uncached at $3 + 1M cached at $0.30 + 100k out at $15.
+        // 1M uncached at $2 + 1M cached at $0.10 + 100k out at $10.
         let c = estimate(
             Vendor::Claude,
             "claude-sonnet-5-5",
@@ -181,7 +204,7 @@ mod tests {
             1_000_000,
             100_000,
         );
-        assert!((c - 4.8).abs() < 1e-9, "{c}");
+        assert!((c - 3.1).abs() < 1e-9, "{c}");
     }
 
     #[test]
